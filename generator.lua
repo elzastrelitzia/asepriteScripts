@@ -49,16 +49,12 @@ local PRESETS = {
 	},
 }
 
-local VARIATIONS = {
-	{ name = "Tiny", w = 16, h = 10, puffs = { 1, 2 } },
-	{ name = "Small", w = 32, h = 14, puffs = { 2, 3 } },
-	{ name = "Medium", w = 72, h = 28, puffs = { 4, 6 } },
-	{ name = "Long bank", w = 128, h = 28, puffs = { 8, 12 } },
-	{ name = "Hero", w = 128, h = 60, puffs = { 3, 5 } },
+local SIZES = {
+	{ name = "Tiny", w = 16, h = 10 },
+	{ name = "Small", w = 32, h = 14 },
+	{ name = "Medium", w = 72, h = 28 },
+	{ name = "Large", w = 128, h = 60 },
 }
-
-local CLAMP_MIN_W, CLAMP_MAX_W = 8, 320
-local CLAMP_MIN_H, CLAMP_MAX_H = 6, 180
 
 -- helpers
 local function clamp(v, lo, hi)
@@ -81,7 +77,7 @@ local LAYOUTS = {
 	Tiny = { { 0.55, 0.48 }, { 0.30, 0.30 } },
 	Small = { { 0.45, 0.48 }, { 0.70, 0.34 }, { 0.22, 0.28 } },
 	Medium = { { 0.42, 0.46 }, { 0.62, 0.36 }, { 0.25, 0.30 }, { 0.79, 0.23 }, { 0.11, 0.18 }, { 0.91, 0.14 } },
-	["Long bank"] = {
+	Large = {
 		{ 0.30, 0.45 },
 		{ 0.52, 0.38 },
 		{ 0.70, 0.44 },
@@ -90,23 +86,10 @@ local LAYOUTS = {
 		{ 0.60, 0.25 },
 		{ 0.83, 0.28 },
 		{ 0.08, 0.19 },
-		{ 0.89, 0.17 },
-	},
-	Hero = {
-		{ 0.48, 0.47 },
-		{ 0.66, 0.31 },
-		{ 0.30, 0.28 },
-		{ 0.80, 0.22 },
-		{ 0.17, 0.19 },
-		{ 0.90, 0.13 },
-		{
-			0.08,
-			0.11,
-		},
 	},
 }
 
-local function build_cloud(w, h, variation, preset, rng)
+local function build_cloud(w, h, size, preset, rng)
 	local image = Image(w, h, ColorMode.RGB)
 	image:clear()
 
@@ -114,7 +97,7 @@ local function build_cloud(w, h, variation, preset, rng)
 	local r_max_global = math.min(math.floor((w - 2) / 2), math.floor(h / 1.7))
 	local t = clamp(math.floor(h / 14), 1, 3)
 
-	local layout = LAYOUTS[variation.name]
+	local layout = LAYOUTS[size.name]
 	if layout == nil then
 		layout = LAYOUTS.Medium
 	end
@@ -288,29 +271,18 @@ local function find_layer_by_uuid(sprite, uuid)
 	return nil
 end
 
--- generate cloud
--- generate => new layer; regenerate => replace last cel
-local function generate_cloud(settings, is_regenerate)
-	local sprite = app.sprite
-	if sprite == nil then
-		app.alert({ title = "Cloud Generator", text = "No active sprite. Open a sprite first.", buttons = { "OK" } })
-		return false
-	end
-
-	-- Resolve variation by name (dialog data holds a string).
-	local variation = nil
-	for _, v in ipairs(VARIATIONS) do
-		if v.name == settings.variation then
-			variation = v
+-- resolve size and preset from dialog settings (shared by generate and preview)
+local function resolve_cloud_settings(settings)
+	local size = nil
+	for _, s in ipairs(SIZES) do
+		if s.name == settings.size then
+			size = s
 			break
 		end
 	end
-	if variation == nil then
-		variation = VARIATIONS[3]
+	if size == nil then
+		size = SIZES[3]
 	end -- Medium default
-
-	local w = clamp(settings.width, CLAMP_MIN_W, CLAMP_MAX_W)
-	local h = clamp(settings.height, CLAMP_MIN_H, CLAMP_MAX_H)
 
 	local preset = nil
 	for _, p in ipairs(PRESETS) do
@@ -323,8 +295,24 @@ local function generate_cloud(settings, is_regenerate)
 		preset = PRESETS[1]
 	end
 
+	return size, preset
+end
+
+-- generate cloud
+-- generate => new layer; regenerate => replace last cel
+local function generate_cloud(settings, is_regenerate)
+	local sprite = app.sprite
+	if sprite == nil then
+		app.alert({ title = "Cloud Generator", text = "No active sprite. Open a sprite first.", buttons = { "OK" } })
+		return false
+	end
+
+	local size, preset = resolve_cloud_settings(settings)
+	local w = size.w
+	local h = size.h
+
 	local rng = RNG.new(settings.seed)
-	local cloud = build_cloud(w, h, variation, preset, rng)
+	local cloud = build_cloud(w, h, size, preset, rng)
 
 	app.transaction("Generate Cloud", function()
 		local layer
@@ -375,41 +363,18 @@ end
 
 -- build the preview image from dialog settings w/o sprite mutation
 local function build_preview_image(settings)
-	local variation = nil
-	for _, v in ipairs(VARIATIONS) do
-		if v.name == settings.variation then
-			variation = v
-			break
-		end
-	end
-	if variation == nil then
-		variation = VARIATIONS[3]
-	end -- Medium default
-
-	local w = clamp(settings.width, CLAMP_MIN_W, CLAMP_MAX_W)
-	local h = clamp(settings.height, CLAMP_MIN_H, CLAMP_MAX_H)
-
-	local preset = nil
-	for _, p in ipairs(PRESETS) do
-		if p.name == settings.preset then
-			preset = p
-			break
-		end
-	end
-	if preset == nil then
-		preset = PRESETS[1]
-	end
+	local size, preset = resolve_cloud_settings(settings)
+	local w = size.w
+	local h = size.h
 
 	local rng = RNG.new(settings.seed)
-	return build_cloud(w, h, variation, preset, rng)
+	return build_cloud(w, h, size, preset, rng)
 end
 
 -- redraw the preview from the current dialog values
 local function rebuild_preview(dlg)
 	preview_image = build_preview_image({
-		variation = dlg.data.variation,
-		width = tonumber(dlg.data.width) or 72,
-		height = tonumber(dlg.data.height) or 28,
+		size = dlg.data.size,
 		preset = dlg.data.preset,
 		seed = tonumber(dlg.data.seed) or 1,
 	})
@@ -443,43 +408,10 @@ local function open_dialog()
 	})
 
 	dlg:combobox({
-		id = "variation",
-		label = "Variation:",
+		id = "size",
+		label = "Cloud Size:",
 		option = "Medium",
-		options = { "Tiny", "Small", "Medium", "Long bank", "Hero" },
-		onchange = function()
-			local sel = dlg.data.variation
-			local variation = nil
-			for _, v in ipairs(VARIATIONS) do
-				if v.name == sel then
-					variation = v
-					break
-				end
-			end
-			if variation then
-				dlg:modify({ id = "width", text = tostring(variation.w) })
-				dlg:modify({ id = "height", text = tostring(variation.h) })
-			end
-			rebuild_preview(dlg)
-			dlg:repaint()
-		end,
-	})
-
-	dlg:number({
-		id = "width",
-		label = "Width:",
-		text = "72",
-		decimals = 0,
-		onchange = function()
-			rebuild_preview(dlg)
-			dlg:repaint()
-		end,
-	})
-	dlg:number({
-		id = "height",
-		label = "Height:",
-		text = "28",
-		decimals = 0,
+		options = { "Tiny", "Small", "Medium", "Large" },
 		onchange = function()
 			rebuild_preview(dlg)
 			dlg:repaint()
@@ -525,9 +457,7 @@ local function open_dialog()
 		onclick = function()
 			local data = dlg.data
 			generate_cloud({
-				variation = data.variation,
-				width = tonumber(data.width) or 72,
-				height = tonumber(data.height) or 28,
+				size = data.size,
 				preset = data.preset,
 				seed = tonumber(data.seed) or 1,
 			})
@@ -543,9 +473,7 @@ local function open_dialog()
 			local data = dlg.data
 			local new_seed = math.random(0, 999999)
 			generate_cloud({
-				variation = data.variation,
-				width = tonumber(data.width) or 72,
-				height = tonumber(data.height) or 28,
+				size = data.size,
 				preset = data.preset,
 				seed = new_seed,
 			}, true)
