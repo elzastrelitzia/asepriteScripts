@@ -73,6 +73,8 @@ end
 
 -- Track the last generated layer across clicks within one dialog session.
 local last_cloud_uuid = nil
+-- Last rendered preview image.
+local preview_image = nil
 
 -- cloud raster builder
 local LAYOUTS = {
@@ -371,9 +373,74 @@ local function generate_cloud(settings, is_regenerate)
 	return true
 end
 
+-- build the preview image from dialog settings w/o sprite mutation
+local function build_preview_image(settings)
+	local variation = nil
+	for _, v in ipairs(VARIATIONS) do
+		if v.name == settings.variation then
+			variation = v
+			break
+		end
+	end
+	if variation == nil then
+		variation = VARIATIONS[3]
+	end -- Medium default
+
+	local w = clamp(settings.width, CLAMP_MIN_W, CLAMP_MAX_W)
+	local h = clamp(settings.height, CLAMP_MIN_H, CLAMP_MAX_H)
+
+	local preset = nil
+	for _, p in ipairs(PRESETS) do
+		if p.name == settings.preset then
+			preset = p
+			break
+		end
+	end
+	if preset == nil then
+		preset = PRESETS[1]
+	end
+
+	local rng = RNG.new(settings.seed)
+	return build_cloud(w, h, variation, preset, rng)
+end
+
+-- redraw the preview from the current dialog values
+local function rebuild_preview(dlg)
+	preview_image = build_preview_image({
+		variation = dlg.data.variation,
+		width = tonumber(dlg.data.width) or 72,
+		height = tonumber(dlg.data.height) or 28,
+		preset = dlg.data.preset,
+		seed = tonumber(dlg.data.seed) or 1,
+	})
+end
+
 -- dialog
 local function open_dialog()
 	local dlg = Dialog({ title = "Cloud Generator v1" })
+
+	dlg:canvas({
+		id = "preview",
+		width = 200,
+		height = 112,
+		onpaint = function(ev)
+			local gc = ev.context
+			gc.antialias = false
+			if preview_image then
+				local pw, ph = preview_image.width, preview_image.height
+				local cw, ch = gc.width, gc.height
+				local dw, dh = pw, ph
+				if pw > cw or ph > ch then
+					local scale = math.min(cw / pw, ch / ph)
+					dw = math.floor(pw * scale + 0.5)
+					dh = math.floor(ph * scale + 0.5)
+				end
+				local dx = math.floor((cw - dw) / 2)
+				local dy = math.floor((ch - dh) / 2)
+				gc:drawImage(preview_image, 0, 0, pw, ph, dx, dy, dw, dh)
+			end
+		end,
+	})
 
 	dlg:combobox({
 		id = "variation",
@@ -393,20 +460,53 @@ local function open_dialog()
 				dlg:modify({ id = "width", text = tostring(variation.w) })
 				dlg:modify({ id = "height", text = tostring(variation.h) })
 			end
+			rebuild_preview(dlg)
+			dlg:repaint()
 		end,
 	})
 
-	dlg:number({ id = "width", label = "Width:", text = "72", decimals = 0 })
-	dlg:number({ id = "height", label = "Height:", text = "28", decimals = 0 })
+	dlg:number({
+		id = "width",
+		label = "Width:",
+		text = "72",
+		decimals = 0,
+		onchange = function()
+			rebuild_preview(dlg)
+			dlg:repaint()
+		end,
+	})
+	dlg:number({
+		id = "height",
+		label = "Height:",
+		text = "28",
+		decimals = 0,
+		onchange = function()
+			rebuild_preview(dlg)
+			dlg:repaint()
+		end,
+	})
 
 	dlg:combobox({
 		id = "preset",
 		label = "Color preset:",
 		option = "Day",
 		options = { "Day", "Sunset", "Night" },
+		onchange = function()
+			rebuild_preview(dlg)
+			dlg:repaint()
+		end,
 	})
 
-	dlg:number({ id = "seed", label = "Seed:", text = "1", decimals = 0 })
+	dlg:number({
+		id = "seed",
+		label = "Seed:",
+		text = "1",
+		decimals = 0,
+		onchange = function()
+			rebuild_preview(dlg)
+			dlg:repaint()
+		end,
+	})
 
 	dlg:button({
 		id = "randomize",
@@ -414,6 +514,8 @@ local function open_dialog()
 		onclick = function()
 			local seed = math.random(0, 999999)
 			dlg:modify({ id = "seed", text = tostring(seed) })
+			rebuild_preview(dlg)
+			dlg:repaint()
 		end,
 	})
 
@@ -429,6 +531,8 @@ local function open_dialog()
 				preset = data.preset,
 				seed = tonumber(data.seed) or 1,
 			})
+			rebuild_preview(dlg)
+			dlg:repaint()
 		end,
 	})
 
@@ -447,6 +551,8 @@ local function open_dialog()
 			}, true)
 			-- Write new seed back to dialog.
 			dlg:modify({ id = "seed", text = tostring(new_seed) })
+			rebuild_preview(dlg)
+			dlg:repaint()
 		end,
 	})
 
@@ -457,6 +563,9 @@ local function open_dialog()
 			dlg:close()
 		end,
 	})
+
+	-- Show the current settings in the preview before opening.
+	rebuild_preview(dlg)
 
 	dlg:show({ wait = false })
 end
