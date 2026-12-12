@@ -117,7 +117,8 @@ local function build_cloud(w, h, size, preset, rng)
 		return dx * dx + dy * dy <= p.r * p.r + p.r * 0.8
 	end
 
-	-- Draw puffs back to front (list order); later puffs overwrite earlier ones.
+	-- Compute puffs first (same rng order, same r/cx/cy formulas), don't draw yet.
+	local puffs = {}
 	for _, spec in ipairs(layout) do
 		local xf, rf = spec[1], spec[2]
 		local r = math.floor(rf * h * rng:float(0.92, 1.08) + 0.5)
@@ -125,9 +126,41 @@ local function build_cloud(w, h, size, preset, rng)
 		local cx = math.floor(xf * w + rng:float(-0.03, 0.03) * w + 0.5)
 		cx = math.max(r, math.min(cx, w - 1 - r))
 		local cy = base_y - math.floor(r * 0.55 + 0.5)
-		local p = { cx = cx, cy = cy, r = r }
+		table.insert(puffs, { cx = cx, cy = cy, r = r })
+	end
 
-		for x = cx - r, cx + r do
+	-- Rounded ends: leftmost/rightmost puffs sit on the baseline.
+	local a = nil
+	local z = nil
+	for _, p in ipairs(puffs) do
+		if a == nil or p.cx < a.cx then
+			a = p
+		end
+		if z == nil or p.cx > z.cx then
+			z = p
+		end
+	end
+	if a and z then
+		a.cy = base_y
+		z.cy = base_y
+		local a_push = math.floor(a.r * 0.7 + 0.5)
+		local z_push = math.floor(z.r * 0.7 + 0.5)
+		for _, p in ipairs(puffs) do
+			if p ~= a and p ~= z then
+				local lo = a.cx - a.r + p.r + a_push
+				local hi = z.cx + z.r - p.r - z_push
+				if lo > hi then
+					p.cx = math.floor((lo + hi) / 2)
+				else
+					p.cx = clamp(p.cx, lo, hi)
+				end
+			end
+		end
+	end
+
+	-- Draw the puff list in original order (back to front).
+	for _, p in ipairs(puffs) do
+		for x = p.cx - p.r, p.cx + p.r do
 			if x >= 0 and x < w then
 				-- Find the first y where inside(x, y), scanning from the top.
 				local top_y = nil
@@ -139,9 +172,9 @@ local function build_cloud(w, h, size, preset, rng)
 				end
 				if top_y ~= nil then
 					for y = top_y, base_y do
-						local belongs = (y > cy) or inside(x, y, p)
+						local belongs = (y > p.cy) or inside(x, y, p)
 						if belongs then
-							if y <= cy then
+							if y <= p.cy then
 								local ay = y - t
 								local above_inside = (ay >= 0) and inside(x, ay, p)
 								if not above_inside then
@@ -340,7 +373,8 @@ local function generate_cloud(settings, is_regenerate)
 		if cel == nil then
 			cel = sprite:newCel(layer, frame, Image(sprite.width, sprite.height, sprite.colorMode), Point(0, 0))
 		else
-			cel.image:clear() -- replace with clean image
+			cel.image = Image(sprite.width, sprite.height, sprite.colorMode)
+			cel.position = Point(0, 0)
 		end
 
 		-- Center cloud on canvas.
