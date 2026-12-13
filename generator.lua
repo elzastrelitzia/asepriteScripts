@@ -33,7 +33,7 @@ local PRESETS = {
 		name = "Day",
 		h = { r = 244, g = 251, b = 255 },
 		b = { r = 188, g = 224, b = 253 },
-		e = { r = 150, g = 203, b = 250 },
+		e = { r = 138, g = 190, b = 243 },
 	},
 	{
 		name = "Sunset",
@@ -89,7 +89,7 @@ local LAYOUTS = {
 	},
 }
 
-local function build_cloud(w, h, size, preset, rng)
+local function build_cloud(w, h, size, preset, rng, shade)
 	local image = Image(w, h, ColorMode.RGB)
 	image:clear()
 
@@ -195,24 +195,50 @@ local function build_cloud(w, h, size, preset, rng)
 		end
 	end
 
-	-- Edge band: recolor existing pixels in the bottom rows to edge color.
-	local bottom_rows = math.max(1, math.floor(h / 10))
-	for y = base_y - bottom_rows + 1, base_y do
-		if y >= 0 then
-			for x = 0, w - 1 do
-				if tone_grid[y][x] ~= nil then
-					tone_grid[y][x] = "e"
-				end
-			end
-		end
+	-- Dithered pixel gradient from body to edge toward the baseline.
+	local M = {
+		{ 0, 8, 2, 10 },
+		{ 12, 4, 14, 6 },
+		{ 3, 11, 1, 9 },
+		{ 15, 7, 13, 5 },
+	}
+	local zone = h * 0.45
+
+	local function mix(c1, c2, s)
+		return {
+			r = math.floor(c1.r * (1 - s) + c2.r * s + 0.5),
+			g = math.floor(c1.g * (1 - s) + c2.g * s + 0.5),
+			b = math.floor(c1.b * (1 - s) + c2.b * s + 0.5),
+		}
 	end
+
+	local ramp = {
+		preset.b,
+		mix(preset.b, preset.e, 1 / 3),
+		mix(preset.b, preset.e, 2 / 3),
+		preset.e,
+	}
 
 	-- Draw final pixels.
 	for y = 0, base_y do
 		for x = 0, w - 1 do
 			local tone = tone_grid[y][x]
 			if tone ~= nil then
-				local c = preset[tone]
+				local c
+				if tone == "h" then
+					c = preset.h
+				elseif shade then
+					-- "b" pixels: dithered body->edge gradient.
+					local f = clamp(1 - (base_y - y) / zone, 0, 1)
+					local v = f * 3
+					local i = math.floor(v)
+					if i < 3 and v - i > (M[y % 4 + 1][x % 4 + 1] + 0.5) / 16 then
+						i = i + 1
+					end
+					c = ramp[i + 1]
+				else
+					c = preset.b
+				end
 				image:drawPixel(x, y, pc.rgba(c.r, c.g, c.b, 255))
 			end
 		end
@@ -345,7 +371,7 @@ local function generate_cloud(settings, is_regenerate)
 	local h = size.h
 
 	local rng = RNG.new(settings.seed)
-	local cloud = build_cloud(w, h, size, preset, rng)
+	local cloud = build_cloud(w, h, size, preset, rng, settings.shade)
 
 	app.transaction("Generate Cloud", function()
 		local layer
@@ -402,7 +428,7 @@ local function build_preview_image(settings)
 	local h = size.h
 
 	local rng = RNG.new(settings.seed)
-	return build_cloud(w, h, size, preset, rng)
+	return build_cloud(w, h, size, preset, rng, settings.shade)
 end
 
 -- redraw the preview from the current dialog values
@@ -411,6 +437,7 @@ local function rebuild_preview(dlg)
 		size = dlg.data.size,
 		preset = dlg.data.preset,
 		seed = tonumber(dlg.data.seed) or 1,
+		shade = dlg.data.shade,
 	})
 end
 
@@ -474,6 +501,17 @@ local function open_dialog()
 		end,
 	})
 
+	dlg:check({
+		id = "shade",
+		label = "Shade:",
+		text = "Bottom shade",
+		selected = true,
+		onclick = function()
+			rebuild_preview(dlg)
+			dlg:repaint()
+		end,
+	})
+
 	dlg:button({
 		id = "randomize",
 		text = "Randomize",
@@ -494,6 +532,7 @@ local function open_dialog()
 				size = data.size,
 				preset = data.preset,
 				seed = tonumber(data.seed) or 1,
+				shade = data.shade,
 			})
 			rebuild_preview(dlg)
 			dlg:repaint()
@@ -510,6 +549,7 @@ local function open_dialog()
 				size = data.size,
 				preset = data.preset,
 				seed = new_seed,
+				shade = data.shade,
 			}, true)
 			-- Write new seed back to dialog.
 			dlg:modify({ id = "seed", text = tostring(new_seed) })
