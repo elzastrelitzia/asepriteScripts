@@ -143,12 +143,18 @@ local function smooth_tone(tone_grid, w, h, passes)
 	return tone_grid
 end
 
-local function build_cloud(w, h, size, preset, rng, shade)
+local function build_cloud(w, h, size, preset, rng, shade, light_random, light_angle)
 	local image = Image(w, h, ColorMode.RGB)
 	image:clear()
 
-	-- Light direction: mostly from above, slight random lean per seed.
-	local angle = rng:float(-math.pi * 0.35, math.pi * 0.35) - math.pi / 2
+	-- Light direction are mostly from above, slight random lean per seed (or u can input manual).
+	local angle
+	if light_random then
+		angle = rng:float(-math.pi * 0.35, math.pi * 0.35) - math.pi / 2
+	else
+		rng:next() -- consume one rng call so manual mode keeps rng stream in sync with random mode
+		angle = clamp(light_angle, -63, 63) * math.pi / 180 - math.pi / 2
+	end
 	local lx = math.cos(angle)
 	local ly = math.sin(angle)
 
@@ -280,7 +286,7 @@ local function build_cloud(w, h, size, preset, rng, shade)
 end
 
 -- cumulonimbus cloud builder (procedurally grown thundercloud)
-local function build_cumulonimbus(size, preset, rng, shade, k)
+local function build_cumulonimbus(size, preset, rng, shade, k, light_random, light_angle)
 	local s = SIZES_SCALE[size.name] * k
 	local W = 128
 	local BASE = 101
@@ -294,8 +300,14 @@ local function build_cumulonimbus(size, preset, rng, shade, k)
 		rng:next()
 	end
 
-	-- Light direction: mostly from above, slight random lean per seed.
-	local angle = rng:float(-math.pi * 0.35, math.pi * 0.35) - math.pi / 2
+	-- Light direction are mostly from above, slight random lean per seed (or u can input manual).
+	local angle
+	if light_random then
+		angle = rng:float(-math.pi * 0.35, math.pi * 0.35) - math.pi / 2
+	else
+		rng:next() -- consume one rng call so manual mode keeps rng stream in sync with random mode
+		angle = clamp(light_angle, -63, 63) * math.pi / 180 - math.pi / 2
+	end
 	local lx = math.cos(angle)
 	local ly = math.sin(angle)
 
@@ -612,11 +624,11 @@ local function generate_cloud(settings, is_regenerate)
 	local k = compute_scale(scale, size, variation, sprite)
 	local cloud
 	if variation == "Cumulonimbus" then
-		cloud = build_cumulonimbus(size, preset, rng, settings.shade, k)
+		cloud = build_cumulonimbus(size, preset, rng, settings.shade, k, settings.light_random, settings.light_angle)
 	else
 		local w = math.floor(size.w * k)
 		local h = math.floor(size.h * k)
-		cloud = build_cloud(w, h, size, preset, rng, settings.shade)
+		cloud = build_cloud(w, h, size, preset, rng, settings.shade, settings.light_random, settings.light_angle)
 	end
 
 	app.transaction("Generate Cloud", function()
@@ -676,11 +688,11 @@ local function build_preview_image(settings)
 	local rng = RNG.new(settings.seed)
 	local k = compute_scale(scale, size, variation, app.sprite)
 	if variation == "Cumulonimbus" then
-		return build_cumulonimbus(size, preset, rng, settings.shade, k)
+		return build_cumulonimbus(size, preset, rng, settings.shade, k, settings.light_random, settings.light_angle)
 	end
 	local w = math.floor(size.w * k)
 	local h = math.floor(size.h * k)
-	return build_cloud(w, h, size, preset, rng, settings.shade)
+	return build_cloud(w, h, size, preset, rng, settings.shade, settings.light_random, settings.light_angle)
 end
 
 -- redraw the preview from the current dialog values
@@ -692,6 +704,8 @@ local function rebuild_preview(dlg)
 		seed = tonumber(dlg.data.seed) or 1,
 		shade = dlg.data.shade,
 		scale = dlg.data.scale,
+		light_random = dlg.data.light_random,
+		light_angle = tonumber(dlg.data.light_angle) or 0,
 	})
 end
 
@@ -788,6 +802,28 @@ local function open_dialog()
 		end,
 	})
 
+	dlg:check({
+		id = "light_random",
+		label = "Light:",
+		text = "Random direction",
+		selected = true,
+		onclick = function()
+			rebuild_preview(dlg)
+			dlg:repaint()
+		end,
+	})
+
+	dlg:number({
+		id = "light_angle",
+		label = "Light direction (°):",
+		text = "0",
+		decimals = 0,
+		onchange = function()
+			rebuild_preview(dlg)
+			dlg:repaint()
+		end,
+	})
+
 	dlg:button({
 		id = "randomize",
 		text = "Randomize",
@@ -811,6 +847,8 @@ local function open_dialog()
 				seed = tonumber(data.seed) or 1,
 				shade = data.shade,
 				scale = data.scale,
+				light_random = data.light_random,
+				light_angle = tonumber(data.light_angle) or 0,
 			})
 			rebuild_preview(dlg)
 			dlg:repaint()
@@ -830,6 +868,8 @@ local function open_dialog()
 				seed = new_seed,
 				shade = data.shade,
 				scale = data.scale,
+				light_random = data.light_random,
+				light_angle = tonumber(data.light_angle) or 0,
 			}, true)
 			-- Write new seed back to dialog.
 			dlg:modify({ id = "seed", text = tostring(new_seed) })
