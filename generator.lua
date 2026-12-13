@@ -20,7 +20,7 @@ function RNG:next()
 end
 
 function RNG:range(lo, hi)
-	return lo + (self:next() % (hi - lo + 1))
+	return lo + (math.floor(self:next() / 65536) % (hi - lo + 1))
 end
 
 function RNG:float(lo, hi)
@@ -247,6 +247,184 @@ local function build_cloud(w, h, size, preset, rng, shade)
 	return image
 end
 
+-- cumulonimbus cloud builder (procedurally grown thundercloud)
+local function build_cumulonimbus(size, preset, rng, shade)
+	local s_map = { Tiny = 0.2, Small = 0.3, Medium = 0.55, Large = 1 }
+	local s = s_map[size.name]
+	local W = 128
+	local BASE = 101
+	local w = math.floor(128 * s)
+	local h = math.floor(104 * s)
+	local image = Image(w, h, ColorMode.RGB)
+	image:clear()
+
+	-- Warm-up RNG so small seeds behave alike.
+	for _ = 1, 8 do
+		rng:next()
+	end
+
+	-- U(a,b) = rng:float(a,b); random() = rng:float(0,1); randint(a,b) = rng:range(a,b)
+	local function U(a, b)
+		return rng:float(a, b)
+	end
+	local function random()
+		return rng:float(0, 1)
+	end
+	local function randint(a, b)
+		return rng:range(a, b)
+	end
+	local function choice(list)
+		return list[rng:range(1, #list)]
+	end
+
+	local main = {}
+	local n = choice({ 1, 2, 2, 3 })
+	local xs = { 64 + U(-14, 14) }
+	for _ = 1, n - 1 do
+		table.insert(xs, xs[1] + choice({ -1, 1 }) * U(18, 34))
+	end
+
+	for i, x0 in ipairs(xs) do
+		local top = (i == 1) and U(14, 34) or U(36, 70)
+		local r = (i == 1) and U(17, 23) or U(12, 18)
+		local x = x0
+		local y = BASE - r * 0.8
+		local drift = U(-0.5, 0.5)
+		while true do
+			table.insert(main, { x, y, r })
+			if y - r <= top then
+				break
+			end
+			y = y - r * U(0.5, 0.85)
+			x = x + drift * r * 0.6 + U(-0.45, 0.45) * r
+			r = math.max(8, r * U(0.72, 1.05))
+			x = math.max(r + 10, math.min(W - r - 10, x))
+			y = math.max(r + 8, y)
+		end
+		if i == 1 and random() < 0.35 then
+			local side = choice({ -1, 1 })
+			for k = 1, randint(3, 6) do
+				local rr = U(6, 11)
+				local sx = math.max(rr + 4, math.min(W - rr - 4, x + side * k * U(5, 10) + U(-4, 4)))
+				local sy = math.max(rr + 5, y - r * 0.3 + U(-4, 4))
+				table.insert(main, { sx, sy, rr })
+			end
+		end
+	end
+
+	-- Bottom row circles.
+	local bx = U(8, 22)
+	while bx < W - 8 do
+		local r = U(8, 15)
+		table.insert(main, { math.max(r + 1, math.min(W - r - 1, bx)), BASE - r * U(0.2, 0.6), r })
+		bx = bx + r * U(0.8, 1.5)
+	end
+
+	table.sort(main, function(a, b)
+		if a[2] ~= b[2] then
+			return a[2] < b[2]
+		end
+		return a[1] < b[1]
+	end)
+
+	-- tone_grid[y][x] = tone value 0..4, or nil when empty
+	local tone_grid = {}
+	for y = 0, h - 1 do
+		tone_grid[y] = {}
+		for x = 0, w - 1 do
+			tone_grid[y][x] = nil
+		end
+	end
+
+	local function lobe(cx, cy, r, boost, edge)
+		local cx_s = cx * s
+		local cy_s = cy * s
+		local r_s = r * s
+		for px = math.floor(cx_s - r_s) - 1, math.floor(cx_s + r_s) + 1 do
+			for py = math.floor(cy_s - r_s) - 1, math.floor(cy_s + r_s) + 1 do
+				local dx, dy = (px - cx_s) / r_s, (py - cy_s) / r_s
+				local q = dx * dx + dy * dy
+				if q <= 1 and 0 <= px and px < w and 0 <= py and py < h then
+					local gval
+					if not shade then
+						gval = 0
+					else
+						gval = (-(px / s - 64) / 64 * 0.5 - (py / s - 50) / 50 * 0.8)
+					end
+					local l = -0.5 * dx - 0.86 * dy
+					local v = 2 + boost + gval + math.max(0, l - 0.35) * 2.4 + math.min(0, l + 0.15) * 1.5
+					v = math.max(0, math.min(4, v))
+					local existing = tone_grid[py][px]
+					if existing ~= nil and q > 0.75 then
+						if l < 0 then
+							v = (v + existing) / 2
+						end
+					end
+					if not (edge and existing ~= nil) then
+						tone_grid[py][px] = v
+					end
+				end
+			end
+		end
+	end
+
+	for _, c in ipairs(main) do
+		local cx, cy, r = c[1], c[2], c[3]
+		lobe(cx, cy, r, 0)
+		for _ = 1, randint(3, 5) do
+			local a = U(math.pi * 0.85, math.pi * 2.15)
+			local cr = r * U(0.3, 0.55)
+			local px = cx + math.cos(a) * (r - cr * 0.35)
+			local py = cy + math.sin(a) * (r - cr * 0.35)
+			lobe(px, py, cr, U(-0.1, 0.15))
+			for _ = 1, randint(2, 4) do
+				local b = a + U(-1.1, 1.1)
+				local gr = math.max(1.3, cr * U(0.22, 0.42))
+				lobe(px + math.cos(b) * cr * 0.95, py + math.sin(b) * cr * 0.95, gr, U(0, 0.3), true)
+			end
+		end
+	end
+
+	-- Color ramp: {e, mix(b,e,0.5), b, mix(b,h,0.5), h}
+	local function mix(c1, c2, s2)
+		return {
+			r = math.floor(c1.r * (1 - s2) + c2.r * s2 + 0.5),
+			g = math.floor(c1.g * (1 - s2) + c2.g * s2 + 0.5),
+			b = math.floor(c1.b * (1 - s2) + c2.b * s2 + 0.5),
+		}
+	end
+	local ramp = {
+		preset.e,
+		mix(preset.b, preset.e, 0.5),
+		preset.b,
+		mix(preset.b, preset.h, 0.5),
+		preset.h,
+	}
+	local M = {
+		{ 0, 8, 2, 10 },
+		{ 12, 4, 14, 6 },
+		{ 3, 11, 1, 9 },
+		{ 15, 7, 13, 5 },
+	}
+
+	-- Draw final pixels here.
+	for y = 0, h - 1 do
+		for x = 0, w - 1 do
+			local t = tone_grid[y][x]
+			if t ~= nil then
+				local i = math.floor(t)
+				if i < 4 and t - i > 0.3 + 0.4 * (M[y % 4 + 1][x % 4 + 1] + 0.5) / 16 then
+					i = i + 1
+				end
+				local c = ramp[i + 1]
+				image:drawPixel(x, y, pc.rgba(c.r, c.g, c.b, 255))
+			end
+		end
+	end
+
+	return image
+end
+
 -- convert pixel to color mode
 local function pixel_for_mode(pv, mode, palette, transparent_index)
 	local a = pc.rgbaA(pv)
@@ -330,7 +508,7 @@ local function find_layer_by_uuid(sprite, uuid)
 	return nil
 end
 
--- resolve size and preset from dialog settings (shared by generate and preview)
+-- resolve size, variation and preset from dialog settings (shared by generate and preview)
 local function resolve_cloud_settings(settings)
 	local size = nil
 	for _, s in ipairs(SIZES) do
@@ -343,6 +521,11 @@ local function resolve_cloud_settings(settings)
 		size = SIZES[3]
 	end -- Medium default
 
+	local variation = settings.variation
+	if variation ~= "Cumulus" and variation ~= "Cumulonimbus" then
+		variation = "Cumulus"
+	end
+
 	local preset = nil
 	for _, p in ipairs(PRESETS) do
 		if p.name == settings.preset then
@@ -354,7 +537,7 @@ local function resolve_cloud_settings(settings)
 		preset = PRESETS[1]
 	end
 
-	return size, preset
+	return size, variation, preset
 end
 
 -- generate cloud
@@ -366,12 +549,17 @@ local function generate_cloud(settings, is_regenerate)
 		return false
 	end
 
-	local size, preset = resolve_cloud_settings(settings)
-	local w = size.w
-	local h = size.h
+	local size, variation, preset = resolve_cloud_settings(settings)
 
 	local rng = RNG.new(settings.seed)
-	local cloud = build_cloud(w, h, size, preset, rng, settings.shade)
+	local cloud
+	if variation == "Cumulonimbus" then
+		cloud = build_cumulonimbus(size, preset, rng, settings.shade)
+	else
+		local w = size.w
+		local h = size.h
+		cloud = build_cloud(w, h, size, preset, rng, settings.shade)
+	end
 
 	app.transaction("Generate Cloud", function()
 		local layer
@@ -423,11 +611,13 @@ end
 
 -- build the preview image from dialog settings w/o sprite mutation
 local function build_preview_image(settings)
-	local size, preset = resolve_cloud_settings(settings)
+	local size, variation, preset = resolve_cloud_settings(settings)
+	local rng = RNG.new(settings.seed)
+	if variation == "Cumulonimbus" then
+		return build_cumulonimbus(size, preset, rng, settings.shade)
+	end
 	local w = size.w
 	local h = size.h
-
-	local rng = RNG.new(settings.seed)
 	return build_cloud(w, h, size, preset, rng, settings.shade)
 end
 
@@ -435,6 +625,7 @@ end
 local function rebuild_preview(dlg)
 	preview_image = build_preview_image({
 		size = dlg.data.size,
+		variation = dlg.data.variation,
 		preset = dlg.data.preset,
 		seed = tonumber(dlg.data.seed) or 1,
 		shade = dlg.data.shade,
@@ -465,6 +656,17 @@ local function open_dialog()
 				local dy = math.floor((ch - dh) / 2)
 				gc:drawImage(preview_image, 0, 0, pw, ph, dx, dy, dw, dh)
 			end
+		end,
+	})
+
+	dlg:combobox({
+		id = "variation",
+		label = "Variation:",
+		option = "Cumulus",
+		options = { "Cumulus", "Cumulonimbus" },
+		onchange = function()
+			rebuild_preview(dlg)
+			dlg:repaint()
 		end,
 	})
 
@@ -530,6 +732,7 @@ local function open_dialog()
 			local data = dlg.data
 			generate_cloud({
 				size = data.size,
+				variation = data.variation,
 				preset = data.preset,
 				seed = tonumber(data.seed) or 1,
 				shade = data.shade,
@@ -547,6 +750,7 @@ local function open_dialog()
 			local new_seed = math.random(0, 999999)
 			generate_cloud({
 				size = data.size,
+				variation = data.variation,
 				preset = data.preset,
 				seed = new_seed,
 				shade = data.shade,
