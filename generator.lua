@@ -107,9 +107,9 @@ local M_DITHER = {
 	{ 15, 7, 13, 5 },
 }
 
--- Returns a tone value 0..4 from surface normal (dx, dy).
-local function lobe_tone(dx, dy)
-	local l = -0.5 * dx - 0.86 * dy
+-- Returns a tone value 0..4 from surface normal (dx, dy) lit from direction (lx, ly).
+local function lobe_tone(dx, dy, lx, ly)
+	local l = lx * dx + ly * dy
 	local v = 2 + math.max(0, l - 0.35) * 2.4 + math.min(0, l + 0.15) * 1.5
 	return math.max(0, math.min(4, v))
 end
@@ -146,6 +146,11 @@ end
 local function build_cloud(w, h, size, preset, rng, shade)
 	local image = Image(w, h, ColorMode.RGB)
 	image:clear()
+
+	-- Light direction: mostly from above, slight random lean per seed.
+	local angle = rng:float(-math.pi * 0.35, math.pi * 0.35) - math.pi / 2
+	local lx = math.cos(angle)
+	local ly = math.sin(angle)
 
 	local base_y = h - 1 -- flat baseline is the bottom row
 	local r_max_global = math.min(math.floor((w - 2) / 2), math.floor(h / 1.7))
@@ -230,7 +235,7 @@ local function build_cloud(w, h, size, preset, rng, shade)
 							local dx = (x - p.cx) / p.r
 							local dy_raw = (y - p.cy) / p.r
 							local dy = math.min(dy_raw, 1.0)
-							local v = lobe_tone(dx, dy)
+							local v = lobe_tone(dx, dy, lx, ly)
 							tone_grid[y][x] = v
 						end
 					end
@@ -288,6 +293,11 @@ local function build_cumulonimbus(size, preset, rng, shade, k)
 	for _ = 1, 8 do
 		rng:next()
 	end
+
+	-- Light direction: mostly from above, slight random lean per seed.
+	local angle = rng:float(-math.pi * 0.35, math.pi * 0.35) - math.pi / 2
+	local lx = math.cos(angle)
+	local ly = math.sin(angle)
 
 	-- U(a,b) = rng:float(a,b); random() = rng:float(0,1); randint(a,b) = rng:range(a,b)
 	local function U(a, b)
@@ -377,8 +387,8 @@ local function build_cumulonimbus(size, preset, rng, shade, k)
 					else
 						gval = (-(px / s - 64) / 64 * 0.5 - (py / s - 50) / 50 * 0.8)
 					end
-					local l = -0.5 * dx - 0.86 * dy
-					local v = lobe_tone(dx, dy) + boost + gval
+					local l = lx * dx + ly * dy
+					local v = lobe_tone(dx, dy, lx, ly) + boost + gval
 					v = math.max(0, math.min(4, v))
 					local existing = tone_grid[py][px]
 					if existing ~= nil and q > 0.75 then
