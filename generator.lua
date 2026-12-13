@@ -91,20 +91,42 @@ local LAYOUTS = {
 	},
 }
 
+-- Shared tone math for cumulus and cumulonimbus.
+local function mix(c1, c2, s)
+	return {
+		r = math.floor(c1.r * (1 - s) + c2.r * s + 0.5),
+		g = math.floor(c1.g * (1 - s) + c2.g * s + 0.5),
+		b = math.floor(c1.b * (1 - s) + c2.b * s + 0.5),
+	}
+end
+
+local M_DITHER = {
+	{ 0, 8, 2, 10 },
+	{ 12, 4, 14, 6 },
+	{ 3, 11, 1, 9 },
+	{ 15, 7, 13, 5 },
+}
+
+-- Returns a tone value 0..4 from surface normal (dx, dy).
+local function lobe_tone(dx, dy)
+	local l = -0.5 * dx - 0.86 * dy
+	local v = 2 + math.max(0, l - 0.35) * 2.4 + math.min(0, l + 0.15) * 1.5
+	return math.max(0, math.min(4, v))
+end
+
 local function build_cloud(w, h, size, preset, rng, shade)
 	local image = Image(w, h, ColorMode.RGB)
 	image:clear()
 
 	local base_y = h - 1 -- flat baseline is the bottom row
 	local r_max_global = math.min(math.floor((w - 2) / 2), math.floor(h / 1.7))
-	local t = clamp(math.floor(h / 14), 1, 3)
 
 	local layout = LAYOUTS[size.name]
 	if layout == nil then
 		layout = LAYOUTS.Medium
 	end
 
-	-- tone_grid[y][x] = "h", "b", or "e", or nil when empty
+	-- tone_grid[y][x] = tone value 0..4, or nil when empty
 	local tone_grid = {}
 	for y = 0, base_y do
 		tone_grid[y] = {}
@@ -176,20 +198,11 @@ local function build_cloud(w, h, size, preset, rng, shade)
 					for y = top_y, base_y do
 						local belongs = (y > p.cy) or inside(x, y, p)
 						if belongs then
-							if y <= p.cy then
-								local ay = y - t
-								local above_inside = (ay >= 0) and inside(x, ay, p)
-								if not above_inside then
-									tone_grid[y][x] = "h"
-								else
-									tone_grid[y][x] = "b"
-								end
-							else
-								-- y > cy: body only if the pixel is still empty.
-								if tone_grid[y][x] == nil then
-									tone_grid[y][x] = "b"
-								end
-							end
+							local dx = (x - p.cx) / p.r
+							local dy_raw = (y - p.cy) / p.r
+							local dy = math.min(dy_raw, 1.0)
+							local v = lobe_tone(dx, dy)
+							tone_grid[y][x] = v
 						end
 					end
 				end
@@ -197,50 +210,30 @@ local function build_cloud(w, h, size, preset, rng, shade)
 		end
 	end
 
-	-- Dithered pixel gradient from body to edge toward the baseline.
-	local M = {
-		{ 0, 8, 2, 10 },
-		{ 12, 4, 14, 6 },
-		{ 3, 11, 1, 9 },
-		{ 15, 7, 13, 5 },
-	}
-	local zone = h * 0.45
-
-	local function mix(c1, c2, s)
-		return {
-			r = math.floor(c1.r * (1 - s) + c2.r * s + 0.5),
-			g = math.floor(c1.g * (1 - s) + c2.g * s + 0.5),
-			b = math.floor(c1.b * (1 - s) + c2.b * s + 0.5),
-		}
-	end
-
+	-- Color ramp: {e, mix(b,e,0.5), b, mix(b,h,0.5), h}
 	local ramp = {
-		preset.b,
-		mix(preset.b, preset.e, 1 / 3),
-		mix(preset.b, preset.e, 2 / 3),
 		preset.e,
+		mix(preset.b, preset.e, 0.5),
+		preset.b,
+		mix(preset.b, preset.h, 0.5),
+		preset.h,
 	}
 
 	-- Draw final pixels.
 	for y = 0, base_y do
 		for x = 0, w - 1 do
-			local tone = tone_grid[y][x]
-			if tone ~= nil then
-				local c
-				if tone == "h" then
-					c = preset.h
-				elseif shade then
-					-- "b" pixels: dithered body->edge gradient.
-					local f = clamp(1 - (base_y - y) / zone, 0, 1)
-					local v = f * 3
-					local i = math.floor(v)
-					if i < 3 and v - i > (M[y % 4 + 1][x % 4 + 1] + 0.5) / 16 then
+			local t = tone_grid[y][x]
+			if t ~= nil then
+				local i
+				if shade then
+					i = math.floor(t)
+					if i < 4 and t - i > 0.3 + 0.4 * (M_DITHER[y % 4 + 1][x % 4 + 1] + 0.5) / 16 then
 						i = i + 1
 					end
-					c = ramp[i + 1]
 				else
-					c = preset.b
+					i = math.floor(t + 0.5)
 				end
+				local c = ramp[i + 1]
 				image:drawPixel(x, y, pc.rgba(c.r, c.g, c.b, 255))
 			end
 		end
@@ -353,7 +346,7 @@ local function build_cumulonimbus(size, preset, rng, shade, k)
 						gval = (-(px / s - 64) / 64 * 0.5 - (py / s - 50) / 50 * 0.8)
 					end
 					local l = -0.5 * dx - 0.86 * dy
-					local v = 2 + boost + gval + math.max(0, l - 0.35) * 2.4 + math.min(0, l + 0.15) * 1.5
+					local v = lobe_tone(dx, dy) + boost + gval
 					v = math.max(0, math.min(4, v))
 					local existing = tone_grid[py][px]
 					if existing ~= nil and q > 0.75 then
@@ -386,26 +379,13 @@ local function build_cumulonimbus(size, preset, rng, shade, k)
 		end
 	end
 
-	-- Color ramp: {e, mix(b,e,0.5), b, mix(b,h,0.5), h}
-	local function mix(c1, c2, s2)
-		return {
-			r = math.floor(c1.r * (1 - s2) + c2.r * s2 + 0.5),
-			g = math.floor(c1.g * (1 - s2) + c2.g * s2 + 0.5),
-			b = math.floor(c1.b * (1 - s2) + c2.b * s2 + 0.5),
-		}
-	end
+	-- Color ramp: {e, mix(b,e,0.5), b, mix(b,h,0.5), h} (shared)
 	local ramp = {
 		preset.e,
 		mix(preset.b, preset.e, 0.5),
 		preset.b,
 		mix(preset.b, preset.h, 0.5),
 		preset.h,
-	}
-	local M = {
-		{ 0, 8, 2, 10 },
-		{ 12, 4, 14, 6 },
-		{ 3, 11, 1, 9 },
-		{ 15, 7, 13, 5 },
 	}
 
 	-- Draw final pixels here.
@@ -414,7 +394,7 @@ local function build_cumulonimbus(size, preset, rng, shade, k)
 			local t = tone_grid[y][x]
 			if t ~= nil then
 				local i = math.floor(t)
-				if i < 4 and t - i > 0.3 + 0.4 * (M[y % 4 + 1][x % 4 + 1] + 0.5) / 16 then
+				if i < 4 and t - i > 0.3 + 0.4 * (M_DITHER[y % 4 + 1][x % 4 + 1] + 0.5) / 16 then
 					i = i + 1
 				end
 				local c = ramp[i + 1]
