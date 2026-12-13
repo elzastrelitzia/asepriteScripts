@@ -132,6 +132,13 @@ local function smooth_tone(tone_grid, w, h, passes)
 							n = n + 1
 						end
 					end
+					for _, d in ipairs({ { 1, 1 }, { 1, -1 }, { -1, 1 }, { -1, -1 } }) do
+						local nx, ny = x + d[1], y + d[2]
+						if nx >= 0 and nx < w and ny >= 0 and ny < h and tone_grid[ny][nx] ~= nil then
+							s = s + tone_grid[ny][nx] * 0.7
+							n = n + 0.7
+						end
+					end
 					nt[y][x] = s / n
 				else
 					nt[y][x] = nil
@@ -251,7 +258,7 @@ local function build_cloud(w, h, size, preset, rng, shade, light_random, light_a
 	end
 
 	-- Smooth tone seams between adjacent puffs.
-	tone_grid = smooth_tone(tone_grid, w, base_y + 1, 2)
+	tone_grid = smooth_tone(tone_grid, w, base_y + 1, 3)
 
 	-- Color ramp: {e, mix(b,e,0.5), b, mix(b,h,0.5), h}
 	local ramp = {
