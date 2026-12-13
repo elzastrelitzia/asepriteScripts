@@ -56,6 +56,8 @@ local SIZES = {
 	{ name = "Large", w = 128, h = 60 },
 }
 
+local SIZES_SCALE = { Tiny = 0.2, Small = 0.3, Medium = 0.55, Large = 1 }
+
 -- helpers
 local function clamp(v, lo, hi)
 	if v < lo then
@@ -248,9 +250,8 @@ local function build_cloud(w, h, size, preset, rng, shade)
 end
 
 -- cumulonimbus cloud builder (procedurally grown thundercloud)
-local function build_cumulonimbus(size, preset, rng, shade)
-	local s_map = { Tiny = 0.2, Small = 0.3, Medium = 0.55, Large = 1 }
-	local s = s_map[size.name]
+local function build_cumulonimbus(size, preset, rng, shade, k)
+	local s = SIZES_SCALE[size.name] * k
 	local W = 128
 	local BASE = 101
 	local w = math.floor(128 * s)
@@ -303,9 +304,9 @@ local function build_cumulonimbus(size, preset, rng, shade)
 		end
 		if i == 1 and random() < 0.35 then
 			local side = choice({ -1, 1 })
-			for k = 1, randint(3, 6) do
+			for side_k = 1, randint(3, 6) do
 				local rr = U(6, 11)
-				local sx = math.max(rr + 4, math.min(W - rr - 4, x + side * k * U(5, 10) + U(-4, 4)))
+				local sx = math.max(rr + 4, math.min(W - rr - 4, x + side * side_k * U(5, 10) + U(-4, 4)))
 				local sy = math.max(rr + 5, y - r * 0.3 + U(-4, 4))
 				table.insert(main, { sx, sy, rr })
 			end
@@ -537,7 +538,38 @@ local function resolve_cloud_settings(settings)
 		preset = PRESETS[1]
 	end
 
-	return size, variation, preset
+	local scale = settings.scale
+	if
+		scale ~= "1x"
+		and scale ~= "1.5x"
+		and scale ~= "2x"
+		and scale ~= "2.5x"
+		and scale ~= "3x"
+		and scale ~= "4x"
+		and scale ~= "Fit"
+	then
+		scale = "1x"
+	end
+
+	return size, variation, preset, scale
+end
+
+local function compute_scale(scale, size, variation, sprite)
+	if scale == "Fit" then
+		if sprite == nil then
+			return 1
+		end
+		local base_w, base_h
+		if variation == "Cumulonimbus" then
+			base_w = 128 * SIZES_SCALE[size.name]
+			base_h = 104 * SIZES_SCALE[size.name]
+		else
+			base_w = size.w
+			base_h = size.h
+		end
+		return math.min(sprite.width / base_w, sprite.height / base_h)
+	end
+	return tonumber((scale:gsub("x", "")))
 end
 
 -- generate cloud
@@ -549,15 +581,16 @@ local function generate_cloud(settings, is_regenerate)
 		return false
 	end
 
-	local size, variation, preset = resolve_cloud_settings(settings)
+	local size, variation, preset, scale = resolve_cloud_settings(settings)
 
 	local rng = RNG.new(settings.seed)
+	local k = compute_scale(scale, size, variation, sprite)
 	local cloud
 	if variation == "Cumulonimbus" then
-		cloud = build_cumulonimbus(size, preset, rng, settings.shade)
+		cloud = build_cumulonimbus(size, preset, rng, settings.shade, k)
 	else
-		local w = size.w
-		local h = size.h
+		local w = math.floor(size.w * k)
+		local h = math.floor(size.h * k)
 		cloud = build_cloud(w, h, size, preset, rng, settings.shade)
 	end
 
@@ -594,6 +627,9 @@ local function generate_cloud(settings, is_regenerate)
 		-- Center cloud on canvas.
 		local ox = math.floor((sprite.width - cloud.width) / 2)
 		local oy = math.floor((sprite.height - cloud.height) / 2)
+		if cloud.height > sprite.height then
+			oy = sprite.height - cloud.height
+		end
 
 		local palette = nil
 		local transparent_index = 0
@@ -611,13 +647,14 @@ end
 
 -- build the preview image from dialog settings w/o sprite mutation
 local function build_preview_image(settings)
-	local size, variation, preset = resolve_cloud_settings(settings)
+	local size, variation, preset, scale = resolve_cloud_settings(settings)
 	local rng = RNG.new(settings.seed)
+	local k = compute_scale(scale, size, variation, app.sprite)
 	if variation == "Cumulonimbus" then
-		return build_cumulonimbus(size, preset, rng, settings.shade)
+		return build_cumulonimbus(size, preset, rng, settings.shade, k)
 	end
-	local w = size.w
-	local h = size.h
+	local w = math.floor(size.w * k)
+	local h = math.floor(size.h * k)
 	return build_cloud(w, h, size, preset, rng, settings.shade)
 end
 
@@ -629,6 +666,7 @@ local function rebuild_preview(dlg)
 		preset = dlg.data.preset,
 		seed = tonumber(dlg.data.seed) or 1,
 		shade = dlg.data.shade,
+		scale = dlg.data.scale,
 	})
 end
 
@@ -675,6 +713,17 @@ local function open_dialog()
 		label = "Cloud Size:",
 		option = "Medium",
 		options = { "Tiny", "Small", "Medium", "Large" },
+		onchange = function()
+			rebuild_preview(dlg)
+			dlg:repaint()
+		end,
+	})
+
+	dlg:combobox({
+		id = "scale",
+		label = "Scale:",
+		option = "1x",
+		options = { "1x", "1.5x", "2x", "2.5x", "3x", "4x", "Fit" },
 		onchange = function()
 			rebuild_preview(dlg)
 			dlg:repaint()
@@ -736,6 +785,7 @@ local function open_dialog()
 				preset = data.preset,
 				seed = tonumber(data.seed) or 1,
 				shade = data.shade,
+				scale = data.scale,
 			})
 			rebuild_preview(dlg)
 			dlg:repaint()
@@ -754,6 +804,7 @@ local function open_dialog()
 				preset = data.preset,
 				seed = new_seed,
 				shade = data.shade,
+				scale = data.scale,
 			}, true)
 			-- Write new seed back to dialog.
 			dlg:modify({ id = "seed", text = tostring(new_seed) })
