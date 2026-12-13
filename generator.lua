@@ -114,6 +114,35 @@ local function lobe_tone(dx, dy)
 	return math.max(0, math.min(4, v))
 end
 
+-- Smooth tone grid, box-blur each non-nil cell with its 4 orthogonal neighbors,
+-- run for `passes` iterations on a fresh copy each time (no bleed between passes).
+local function smooth_tone(tone_grid, w, h, passes)
+	for _ = 1, passes do
+		local nt = {}
+		for y = 0, h - 1 do
+			nt[y] = {}
+			for x = 0, w - 1 do
+				local v = tone_grid[y][x]
+				if v ~= nil then
+					local s, n = v, 1
+					for _, d in ipairs({ { 1, 0 }, { -1, 0 }, { 0, 1 }, { 0, -1 } }) do
+						local nx, ny = x + d[1], y + d[2]
+						if nx >= 0 and nx < w and ny >= 0 and ny < h and tone_grid[ny][nx] ~= nil then
+							s = s + tone_grid[ny][nx]
+							n = n + 1
+						end
+					end
+					nt[y][x] = s / n
+				else
+					nt[y][x] = nil
+				end
+			end
+		end
+		tone_grid = nt
+	end
+	return tone_grid
+end
+
 local function build_cloud(w, h, size, preset, rng, shade)
 	local image = Image(w, h, ColorMode.RGB)
 	image:clear()
@@ -209,6 +238,9 @@ local function build_cloud(w, h, size, preset, rng, shade)
 			end
 		end
 	end
+
+	-- Smooth tone seams between adjacent puffs.
+	tone_grid = smooth_tone(tone_grid, w, base_y + 1, 2)
 
 	-- Color ramp: {e, mix(b,e,0.5), b, mix(b,h,0.5), h}
 	local ramp = {
@@ -378,6 +410,9 @@ local function build_cumulonimbus(size, preset, rng, shade, k)
 			end
 		end
 	end
+
+	-- Smooth tone seams between adjacent lobes.
+	tone_grid = smooth_tone(tone_grid, w, h, 2)
 
 	-- Color ramp: {e, mix(b,e,0.5), b, mix(b,h,0.5), h} (shared)
 	local ramp = {
