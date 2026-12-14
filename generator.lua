@@ -470,6 +470,147 @@ local function build_cumulonimbus(size, preset, rng, shade, k, light_random, lig
 	return image
 end
 
+-- wispy (cirrus) cloud builder 0.0.1
+local function build_wispy(size, preset, rng, shade, k)
+	local s = SIZES_SCALE[size.name] * k
+	local w = math.floor(128 * s)
+	local h = math.floor(40 * s)
+	local image = Image(w, h, ColorMode.RGB)
+	image:clear()
+
+	-- Warm-up RNG so small seeds behave alike.
+	for _ = 1, 8 do
+		rng:next()
+	end
+
+	-- U(a,b) = rng:float(a,b)
+	local function U(a, b)
+		return rng:float(a, b)
+	end
+
+	-- Light direction is ignored for wispy clouds; no RNG calls for it.
+	-- (Light has no visual effect on flat, non-volumetric streaks.)
+
+	local noise_cache = {}
+	local function vn(u, v, cell, ch)
+		local gx = u / cell
+		local gy = v / cell
+		local xi = math.floor(gx)
+		local yi = math.floor(gy)
+		local fx = gx - xi
+		local fy = gy - yi
+		local sx = fx * fx * (3 - 2 * fx)
+		local sy = fy * fy * (3 - 2 * fy)
+		local function get(gxi, gyi)
+			local key = gxi .. "," .. gyi .. "," .. cell .. "," .. ch
+			local val = noise_cache[key]
+			if val == nil then
+				val = rng:float(-1, 1)
+				noise_cache[key] = val
+			end
+			return val
+		end
+		local v00 = get(xi, yi)
+		local v10 = get(xi + 1, yi)
+		local v01 = get(xi, yi + 1)
+		local v11 = get(xi + 1, yi + 1)
+		local top = v00 + (v10 - v00) * sx
+		local bottom = v01 + (v11 - v01) * sx
+		return top + (bottom - top) * sy
+	end
+
+	-- tone_grid[y][x] = tone value 0..4, or nil when empty
+	local tone_grid = {}
+	for y = 0, h - 1 do
+		tone_grid[y] = {}
+		for x = 0, w - 1 do
+			tone_grid[y][x] = nil
+		end
+	end
+
+	local n_strands = rng:range(3, 5)
+	for si = 1, n_strands do
+		local base_y = U(6, 34)
+		local x0 = U(-10, 20)
+		local x1 = U(108, 138)
+		local thick = U(2.5, 5)
+		local wavecell = U(18, 30)
+		local k1, k2, k3 = si * 11 + 1, si * 11 + 2, si * 11 + 3
+		local length = x1 - x0
+
+		for ix = 0, w - 1 do
+			local xd = (ix + 0.5) / s
+			if xd < x0 or xd > x1 then
+				goto continue_xi
+			end
+			local u = (xd - x0) / length
+			local taper = math.min(1, u * 5, (1 - u) * 5)
+			if taper <= 0 then
+				goto continue_xi
+			end
+			local y_c = base_y + vn(xd, 0, wavecell, k1) * 4 + vn(xd, 0, wavecell * 0.4, k2) * 1.5
+			local th = thick * taper * (0.6 + 0.4 * vn(xd, 0, 10, k3))
+			th = math.max(0.4, th)
+			if th < 0.35 then
+				goto continue_xi
+			end
+			for iy = 0, h - 1 do
+				local yd = (iy + 0.5) / s
+				local cov = math.min(1.0, th - math.abs(yd - y_c) + 0.5)
+				if cov <= 0.08 then
+					goto continue_yy
+				end
+				local d = math.abs(yd - y_c) / math.max(th, 0.01)
+				local v = 2.6 - d * 2.0 + vn(xd, yd, 6, k3 + 50) * 0.4
+				v = math.max(0, math.min(4, v))
+				if cov < 0.9 then
+					local thresh = (M_DITHER[iy % 4 + 1][ix % 4 + 1] + 0.5) / 16
+					if cov < thresh then
+						goto continue_yy
+					end
+				end
+				local existing = tone_grid[iy][ix]
+				if existing == nil or v > existing then
+					tone_grid[iy][ix] = v
+				end
+				::continue_yy::
+			end
+			::continue_xi::
+		end
+	end
+
+	-- Color ramp: {e, mix(b,e,0.5), b, mix(b,h,0.5), h} (shared)
+	local ramp = {
+		preset.e,
+		mix(preset.b, preset.e, 0.5),
+		preset.b,
+		mix(preset.b, preset.h, 0.5),
+		preset.h,
+	}
+
+	-- Draw final pixels.
+	for y = 0, h - 1 do
+		for x = 0, w - 1 do
+			local t = tone_grid[y][x]
+			if t ~= nil then
+				local i
+				if shade then
+					i = math.floor(t)
+					if i < 4 and t - i > 0.3 + 0.4 * (M_DITHER[y % 4 + 1][x % 4 + 1] + 0.5) / 16 then
+						i = i + 1
+					end
+				else
+					i = math.floor(t + 0.5)
+				end
+				local c = ramp[i + 1]
+				image:drawPixel(x, y, pc.rgba(c.r, c.g, c.b, 255))
+			end
+		end
+	end
+
+	return image
+end
+
 -- convert pixel to color mode
 local function pixel_for_mode(pv, mode, palette, transparent_index)
 	local a = pc.rgbaA(pv)
@@ -567,7 +708,7 @@ local function resolve_cloud_settings(settings)
 	end -- Medium default
 
 	local variation = settings.variation
-	if variation ~= "Cumulus" and variation ~= "Cumulonimbus" then
+	if variation ~= "Cumulus" and variation ~= "Cumulonimbus" and variation ~= "Wispy" then
 		variation = "Cumulus"
 	end
 
@@ -607,6 +748,9 @@ local function compute_scale(scale, size, variation, sprite)
 		if variation == "Cumulonimbus" then
 			base_w = 128 * SIZES_SCALE[size.name]
 			base_h = 104 * SIZES_SCALE[size.name]
+		elseif variation == "Wispy" then
+			base_w = 128 * SIZES_SCALE[size.name]
+			base_h = 40 * SIZES_SCALE[size.name]
 		else
 			base_w = size.w
 			base_h = size.h
@@ -632,6 +776,8 @@ local function generate_cloud(settings, is_regenerate)
 	local cloud
 	if variation == "Cumulonimbus" then
 		cloud = build_cumulonimbus(size, preset, rng, settings.shade, k, settings.light_random, settings.light_angle)
+	elseif variation == "Wispy" then
+		cloud = build_wispy(size, preset, rng, settings.shade, k)
 	else
 		local w = math.floor(size.w * k)
 		local h = math.floor(size.h * k)
@@ -696,6 +842,8 @@ local function build_preview_image(settings)
 	local k = compute_scale(scale, size, variation, app.sprite)
 	if variation == "Cumulonimbus" then
 		return build_cumulonimbus(size, preset, rng, settings.shade, k, settings.light_random, settings.light_angle)
+	elseif variation == "Wispy" then
+		return build_wispy(size, preset, rng, settings.shade, k)
 	end
 	local w = math.floor(size.w * k)
 	local h = math.floor(size.h * k)
@@ -747,7 +895,7 @@ local function open_dialog()
 		id = "variation",
 		label = "Variation:",
 		option = "Cumulus",
-		options = { "Cumulus", "Cumulonimbus" },
+		options = { "Cumulus", "Cumulonimbus", "Wispy" },
 		onchange = function()
 			rebuild_preview(dlg)
 			dlg:repaint()
