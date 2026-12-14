@@ -43,9 +43,15 @@ local TREE_TONES = {
 	mid = { r = 110, g = 84, b = 26 },
 }
 
+-- size base scale
+local SIZE_BASE = { Tiny = 0.25, Small = 0.4, Medium = 0.6, Large = 1.0 }
+
 -- build tree: returns offscreen Image(w, h, RGB)
-local function build_tree(w, h, rng, k)
-	local image = Image(w, h, ColorMode.RGB)
+local function build_tree(rng, base, k)
+	local sk = base * k
+	local out_w = math.floor(48 * sk)
+	local out_h = math.floor(96 * sk)
+	local image = Image(out_w, out_h, ColorMode.RGB)
 	image:clear()
 
 	-- warm-up RNG
@@ -224,19 +230,18 @@ local function build_tree(w, h, rng, k)
 		end
 	end
 
-	-- render: scale each design pixel to s×s block
-	local s = k
-	for y = 0, base_h - 1 do
-		for x = 0, base_w - 1 do
-			local t = tone_grid[y][x]
-			if t ~= nil then
-				local c = TREE_TONES[t]
-				local ox = x * s
-				local oy = y * s
-				for dy = 0, s - 1 do
-					for dx = 0, s - 1 do
-						image:drawPixel(ox + dx, oy + dy, pc.rgba(c.r, c.g, c.b, 255))
-					end
+	-- render: one output pixel per design cell
+	for oy = 0, out_h - 1 do
+		for ox = 0, out_w - 1 do
+			local dx = (ox + 0.5) / sk
+			local dy = (oy + 0.5) / sk
+			local cx = math.floor(dx)
+			local cy = math.floor(dy)
+			if cx >= 0 and cx < base_w and cy >= 0 and cy < base_h then
+				local t = tone_grid[cy][cx]
+				if t ~= nil then
+					local c = TREE_TONES[t]
+					image:drawPixel(ox, oy, pc.rgba(c.r, c.g, c.b, 255))
 				end
 			end
 		end
@@ -294,11 +299,12 @@ local function generate_tree(settings, is_regenerate)
 		return false
 	end
 
+	local base = SIZE_BASE[settings.size] or 1.0
 	local k = tonumber((settings.scale:gsub("x", ""))) or 1
-	local w = math.floor(48 * k)
-	local h = math.floor(96 * k)
+	local w = math.floor(48 * base * k)
+	local h = math.floor(96 * base * k)
 	local rng = RNG.new(settings.seed)
-	local image = build_tree(w, h, rng, k)
+	local image = build_tree(rng, base, k)
 
 	app.transaction("Generate Tree", function()
 		local layer
@@ -350,6 +356,13 @@ local function open_dialog()
 	local current_seed = 1
 
 	dlg:combobox({
+		id = "size",
+		label = "Tree Size:",
+		option = "Large",
+		options = { "Tiny", "Small", "Medium", "Large" },
+	})
+
+	dlg:combobox({
 		id = "scale",
 		label = "Scale:",
 		option = "1x",
@@ -385,6 +398,7 @@ local function open_dialog()
 			generate_tree({
 				seed = current_seed,
 				scale = dlg.data.scale,
+				size = dlg.data.size,
 			})
 		end,
 	})
@@ -398,6 +412,7 @@ local function open_dialog()
 			generate_tree({
 				seed = new_seed,
 				scale = data.scale,
+				size = data.size,
 			}, true)
 			-- write new seed back
 			dlg:modify({ id = "seed", text = tostring(new_seed) })
